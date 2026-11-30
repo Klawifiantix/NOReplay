@@ -320,6 +320,7 @@ namespace NOReplay
             ReplayGhost.ReleaseOwnedScorches("end");
             FeedPlayback.Reset();
             ClearSpentOrdnance();
+            ClearWarm();
             ReplayPerf.ResetLife();
             _staticHandlerStarted = false;
             ResetMissionCatchup();
@@ -793,6 +794,7 @@ namespace NOReplay
             try
             {
                 var doc = AcmiParser.Load(path);
+                ClearWarm();
                 CurrentDoc = doc;
                 ResetMapIconLog();
                 BoomAudio.Clear();

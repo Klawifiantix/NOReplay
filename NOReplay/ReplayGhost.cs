@@ -881,7 +881,7 @@ namespace NOReplay
         Transform[] _ladderHide = Array.Empty<Transform>();
         int _ladderRescan;
 
-        bool IsLoadoutTransform(Transform t)
+        static bool IsLoadoutTransform(Transform t)
         {
             if (IsLoadoutProp(t.name)) return true;
             var filter = t.GetComponent<MeshFilter>();
@@ -894,6 +894,19 @@ namespace NOReplay
                 if (beh != null && IsLoadoutProp(beh.GetType().Name)) return true;
             }
             return false;
+        }
+
+        internal static void HideLoadoutProps(GameObject go)
+        {
+            if (go == null) return;
+            var trs = go.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < trs.Length; i++)
+            {
+                var t = trs[i];
+                if (t == null || t == go.transform) continue;
+                if (!IsLoadoutTransform(t)) continue;
+                if (t.gameObject.activeSelf) t.gameObject.SetActive(false);
+            }
         }
 
         void HideLoadoutBits()

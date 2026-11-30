@@ -37,6 +37,14 @@ namespace NOReplay
 
         static readonly Dictionary<int, int> _poolOwner = new Dictionary<int, int>();
 
+        static readonly List<GameObject> _warmQueue = new List<GameObject>();
+        static readonly Dictionary<int, GameObject> _warmReady = new Dictionary<int, GameObject>();
+        static readonly HashSet<int> _modelSeen = new HashSet<int>();
+        static GameObject? _warming;
+        static bool _warmCollected;
+        static int _warmTypes;
+        static double _warmMs;
+
         static GameObject? TakePooled(GameObject? prefab, Vector3 pos, Quaternion rot)
         {
             if (prefab == null) return null;
@@ -585,6 +593,13 @@ namespace NOReplay
             QueueOwnAircraft();
             TickFlareEvents();
             RestoreSpentOrdnance();
+            // Finish the hidden templates before the first ghost, so playback
+            // activates them instead of paying Awake on a cold prefab.
+            if (_openingGate && !WarmFinished())
+            {
+                SpawnRush = true;
+                return;
+            }
             if (_pendingAir.Count == 0) { SpawnRush = false; return; }
             if (FindLocalNetworkPlayer() == null)
             {
@@ -709,6 +724,7 @@ namespace NOReplay
                 _hurryAt = Time.unscaledTime + 0.25f;
                 ReplayStaticHandler.Hurry();
             }
+            if (canSpawn) TickWarm();
             if (OpeningLoaded())
             {
                 ReleaseOpening("ready");
@@ -724,6 +740,7 @@ namespace NOReplay
         static void ReleaseOpening(string why)
         {
             if (!_openingGate) return;
+            ParkWarming();
             _openingGate = false;
             Log.LogInfo("Opening load " + why);
             if (_playAfterOpen)
@@ -741,6 +758,7 @@ namespace NOReplay
             if (!_aircraftQueued) return false;
             if (!_missionStartFinished && !_missionStartFailed) return false;
             if (!ReplayStaticHandler.Started) return false;
+            if (!WarmFinished()) return false;
             LoadCounts(0f, out int due, out int ready);
             return ready >= due;
         }
@@ -1022,6 +1040,26 @@ namespace NOReplay
 
         static GameObject? InstantiateAircraft(ReplayObject obj)
         {
+            long stamp = Plugin.PerfLog ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            GameObject? made = null;
+            try
+            {
+                made = InstantiateAircraftBody(obj);
+                return made;
+            }
+            finally
+            {
+                if (stamp != 0)
+                {
+                    double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - stamp) * 1000.0
+                        / System.Diagnostics.Stopwatch.Frequency;
+                    ReplayPerf.NoteSpawn(ms);
+                }
+            }
+        }
+
+        static GameObject? InstantiateAircraftBody(ReplayObject obj)
+        {
             ReplaySample s;
             if (!obj.TrySample(Clock.Time, out s))
             {
@@ -1130,6 +1168,148 @@ namespace NOReplay
         }
 
 
+        static bool WarmFinished()
+        {
+            return _warmCollected && _warmQueue.Count == 0 && _warming == null;
+        }
+
+        static void ClearWarm()
+        {
+            if (_warming != null)
+            {
+                UnityEngine.Object.Destroy(_warming);
+                _warming = null;
+            }
+            foreach (var kv in _warmReady)
+                if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
+            _warmReady.Clear();
+            _warmQueue.Clear();
+            _modelSeen.Clear();
+            _warmOwner.Clear();
+            _warmCollected = false;
+            _warmTypes = 0;
+            _warmMs = 0;
+        }
+
+        static void CollectWarm()
+        {
+            _warmCollected = true;
+            if (CurrentDoc == null) return;
+            var hulls = new List<GameObject>();
+            var rounds = new List<GameObject>();
+            var roundCount = new Dictionary<int, int>();
+            foreach (var obj in CurrentDoc.Objects)
+            {
+                if (obj == null) continue;
+                string typ = obj.Type ?? "";
+                bool aircraft = IsAircraft(typ, obj.Name);
+                bool ship = typ.IndexOf("Sea", StringComparison.OrdinalIgnoreCase) >= 0
+                    || typ.IndexOf("Watercraft", StringComparison.OrdinalIgnoreCase) >= 0
+                    || typ.IndexOf("Ship", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool vehicle = typ.IndexOf("Vehicle", StringComparison.OrdinalIgnoreCase) >= 0
+                    || typ == "Ground";
+                bool missile = IsOrdnance(typ, obj.Name) && !IsFlareType(typ, obj.Name);
+                if (!aircraft && !ship && !vehicle && !missile) continue;
+                var def = FindAnyDef(obj);
+                if (def == null) continue;
+                var prefab = GetDefPrefab(def);
+                if (prefab == null) continue;
+                int id = prefab.GetInstanceID();
+                if (missile)
+                {
+                    if (!roundCount.ContainsKey(id))
+                    {
+                        roundCount[id] = 0;
+                        rounds.Add(prefab);
+                    }
+                    roundCount[id]++;
+                }
+                else if (_modelSeen.Add(id))
+                    hulls.Add(prefab);
+            }
+            int n = 0;
+            for (int i = 0; i < hulls.Count && n < 48; i++)
+            {
+                _warmQueue.Add(hulls[i]);
+                n++;
+            }
+            for (int i = 0; i < rounds.Count && n < 48; i++)
+            {
+                var prefab = rounds[i];
+                if (roundCount[prefab.GetInstanceID()] < 2) continue;
+                if (!_modelSeen.Add(prefab.GetInstanceID())) continue;
+                _warmQueue.Add(prefab);
+                n++;
+            }
+            var flareObj = FindFlarePrefab();
+            GameObject? flare = flareObj as GameObject;
+            if (flare == null && flareObj != null)
+                flare = GetDefPrefab(flareObj);
+            if (flare != null && n < 48 && _modelSeen.Add(flare.GetInstanceID()))
+                _warmQueue.Add(flare);
+        }
+
+        static void TickWarm()
+        {
+            if (CurrentDoc == null) return;
+            if (!_warmCollected) CollectWarm();
+            if (_warming != null)
+                ParkWarming();
+            if (_warmQueue.Count == 0)
+            {
+                if (_warmTypes > 0 && Plugin.PerfLog)
+                {
+                    Log.LogInfo("Perf warm types=" + _warmTypes.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        + " ms=" + _warmMs.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
+                    _warmTypes = 0;
+                }
+                return;
+            }
+            var prefab = _warmQueue[0];
+            _warmQueue.RemoveAt(0);
+            if (prefab == null) return;
+            long t0 = Plugin.PerfLog ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            var go = UnityEngine.Object.Instantiate(prefab, new Vector3(0f, -8000f, 0f), Quaternion.identity);
+            go.name = "NOReplay_Warm";
+            go.hideFlags = HideFlags.HideAndDontSave;
+            go.SetActive(true);
+            if (t0 != 0)
+                _warmMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0
+                    / System.Diagnostics.Stopwatch.Frequency;
+            _warmOwner[go.GetInstanceID()] = prefab.GetInstanceID();
+            _warming = go;
+            _warmTypes++;
+        }
+
+        static void ParkWarming()
+        {
+            if (_warming == null) return;
+            // Root only. Then force the boarding ladder back off, in case Start turned it on.
+            ReplayGhost.HideLoadoutProps(_warming);
+            _warming.SetActive(false);
+            int id;
+            if (_warmOwner.TryGetValue(_warming.GetInstanceID(), out id))
+                _warmReady[id] = _warming;
+            _warming = null;
+        }
+
+        static readonly Dictionary<int, int> _warmOwner = new Dictionary<int, int>();
+
+        static GameObject? TakeWarm(GameObject prefab, Vector3 pos, Quaternion rot)
+        {
+            int id = prefab.GetInstanceID();
+            if (!_warmReady.TryGetValue(id, out var go) || go == null)
+                return null;
+            // First unit of this type is the instance that already paid Awake and Start.
+            // Later units instantiate the prefab, whose shaders are already uploaded.
+            // Root only, so a ladder left inactive stays inactive.
+            _warmReady.Remove(id);
+            go.hideFlags = HideFlags.None;
+            go.transform.SetPositionAndRotation(pos, rot);
+            go.SetActive(true);
+            return go;
+        }
+
         static GameObject? InstantiatePrefab(ReplayObject obj, UnityEngine.Object? def, Vector3 pos, Quaternion rot)
         {
             if (def == null) return null;
@@ -1137,6 +1317,8 @@ namespace NOReplay
             if (prefab == null) return null;
             var pooled = TakePooled(prefab, pos, rot);
             if (pooled != null) return pooled;
+            var warm = TakeWarm(prefab, pos, rot);
+            if (warm != null) return warm;
             return UnityEngine.Object.Instantiate(prefab, pos, rot);
         }
 

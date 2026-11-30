@@ -45,6 +45,9 @@ namespace NOReplay
         static int _gc0 = -1;
         static int _gc1;
         static int _gc2;
+        static int _spawnN;
+        static double _spawnMs;
+        static double _spawnMax;
 
         public static long Stamp()
         {
@@ -79,6 +82,17 @@ namespace NOReplay
                 _died[i] = 0;
             }
             _gc0 = -1;
+            _spawnN = 0;
+            _spawnMs = 0;
+            _spawnMax = 0;
+        }
+
+        public static void NoteSpawn(double ms)
+        {
+            if (!Plugin.PerfLog || ms < 0) return;
+            _spawnN++;
+            _spawnMs += ms;
+            if (ms > _spawnMax) _spawnMax = ms;
         }
 
         public static void Born(LifeKind kind)
@@ -268,6 +282,16 @@ namespace NOReplay
             sb.Append(" gc2=");
             sb.Append(d2.ToString(CultureInfo.InvariantCulture));
             Plugin.Log?.LogInfo(sb.ToString());
+            if (_spawnN > 0)
+            {
+                double avg = _spawnMs / _spawnN;
+                Plugin.Log?.LogInfo("Perf spawn n=" + _spawnN.ToString(CultureInfo.InvariantCulture)
+                    + " avg=" + avg.ToString("0.0", CultureInfo.InvariantCulture)
+                    + " max=" + _spawnMax.ToString("0.0", CultureInfo.InvariantCulture));
+                _spawnN = 0;
+                _spawnMs = 0;
+                _spawnMax = 0;
+            }
         }
 
         static void CopyBase()

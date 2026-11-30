@@ -1159,7 +1159,7 @@ namespace NOReplay
             for (int i = 0; i < _rend.Length; i++)
             {
                 var r = _rend[i];
-                if (r == null) continue;
+                if (r == null || IsLooseDebris(r)) continue;
                 if (RendererForcedOff(r)) { r.enabled = false; TouchRend(r, "SetGhostVisible forcedOff"); continue; }
                 if (on && _disabledInPrefab.Contains(r)) { TouchRend(r, "SetGhostVisible prefabOff"); continue; }
                 r.enabled = on;
@@ -1206,6 +1206,13 @@ namespace NOReplay
                 Plugin.SetMapIcon(gameObject, icon);
             }
             ReapplyReplayHides();
+        }
+
+        static bool IsLooseDebris(Renderer r)
+        {
+            for (var t = r.transform; t != null; t = t.parent)
+                if (t.name == "NOReplay_Debris") return true;
+            return false;
         }
 
         internal void TryBoom(float t)

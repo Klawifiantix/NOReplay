@@ -31,6 +31,7 @@ namespace NOReplay
         const float BreakFxRange = 5000f;
         const float PartJump = 2f;
         const int DebrisCap = 24;
+        const int RotorDebrisCap = 24;
 
         static FieldInfo? _disintegrate;
         static FieldInfo? _disintegrateFx;
@@ -76,6 +77,7 @@ namespace NOReplay
             public Vector3 HeldAng;
             public float Born;
             public bool Flight;
+            public bool Rotor;
             public bool Wet;
             public bool WetHeld;
             public Vector3 Origin;
@@ -194,7 +196,10 @@ namespace NOReplay
             // Every reverse frame is a rewind. Rebuilding part visibility on
             // each of them walks every broken part. Only a real jump does that.
             bool bigRewind = rewound && _structPrev - now > PartJump;
-            bool crossing = allowSpawn && !baseline && !jumped && !rewound && now > _structPrev;
+            // A dead airframe still has part rows after Visible=0. Those must spawn.
+            // Ships keep the old gate.
+            bool partsDue = allowSpawn || AirframeFx();
+            bool crossing = partsDue && !baseline && !jumped && !rewound && now > _structPrev;
             if (jumped || bigRewind)
                 ClearDebris();
             else
@@ -1044,9 +1049,25 @@ namespace NOReplay
                 if (cols[i] != null) cols[i].enabled = false;
         }
 
+        int FlightCount(bool rotor)
+        {
+            int n = 0;
+            for (int i = 0; i < _bits.Count; i++)
+            {
+                var bit = _bits[i];
+                if (!bit.Flight || bit.Go == null || bit.Rotor != rotor) continue;
+                n++;
+            }
+            return n;
+        }
+
         GameObject? SpawnPartDebris(UnitPart part, float when, Vector3 vel)
         {
-            if (_bits.Count >= DebrisCap) return null;
+            if (AirframeFx())
+            {
+                if (FlightCount(false) >= DebrisCap) return null;
+            }
+            else if (_bits.Count >= DebrisCap) return null;
             var skip = DisintegrateIds(part);
             var root = new GameObject("NOReplay_Debris");
             root.transform.SetParent(null, false);
@@ -1058,7 +1079,7 @@ namespace NOReplay
                 UnityEngine.Object.Destroy(root);
                 return null;
             }
-            return FinishDebris(root, when, vel, part.mass > 0.1f ? part.mass : 40f);
+            return FinishDebris(root, when, vel, part.mass > 0.1f ? part.mass : 40f, rotor: false);
         }
 
         void LogDebrisPiece(ReplayObject ev, GameObject? made)
@@ -1095,7 +1116,12 @@ namespace NOReplay
 
         GameObject? SpawnMeshDebris(Transform? seg, Renderer? rend, float when, Vector3 vel, float mass)
         {
-            if (_bits.Count >= DebrisCap || seg == null) return null;
+            if (seg == null) return null;
+            if (AirframeFx())
+            {
+                if (FlightCount(true) >= RotorDebrisCap) return null;
+            }
+            else if (_bits.Count >= DebrisCap) return null;
             var root = new GameObject("NOReplay_Debris");
             root.transform.SetParent(null, false);
             root.transform.SetPositionAndRotation(seg.position, seg.rotation);
@@ -1110,14 +1136,14 @@ namespace NOReplay
                 UnityEngine.Object.Destroy(root);
                 return null;
             }
-            return FinishDebris(root, when, vel, mass);
+            return FinishDebris(root, when, vel, mass, rotor: true);
         }
 
-        GameObject FinishDebris(GameObject root, float when, Vector3 vel, float mass)
+        GameObject FinishDebris(GameObject root, float when, Vector3 vel, float mass, bool rotor)
         {
             bool air = AirframeFx();
             if (air)
-                return FinishFlight(root, when, vel);
+                return FinishFlight(root, when, vel, rotor);
             var sphere = root.AddComponent<SphereCollider>();
             var rends = root.GetComponentsInChildren<Renderer>(true);
             if (rends.Length > 0)
@@ -1145,7 +1171,7 @@ namespace NOReplay
             return root;
         }
 
-        GameObject FinishFlight(GameObject root, float when, Vector3 vel)
+        GameObject FinishFlight(GameObject root, float when, Vector3 vel, bool rotor)
         {
             var origin = ToLocal(root.transform.position);
             var localVel = ToLocalDir(vel);
@@ -1165,6 +1191,7 @@ namespace NOReplay
                 Time = when,
                 Life = DebrisSeconds,
                 Flight = true,
+                Rotor = rotor,
                 Origin = origin,
                 Rot0 = root.transform.rotation,
                 Throw = arc,

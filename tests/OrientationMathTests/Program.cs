@@ -65,6 +65,8 @@ namespace NOReplay.OrientationTests
             _failed += LockClockTests.Failed;
             WreckThrowTests.Run();
             _failed += WreckThrowTests.Failed;
+            DebrisFlightTests.Run();
+            _failed += DebrisFlightTests.Failed;
             _failed += TrackCoastTests.Failed;
             TireTiltTests.Run();
             _failed += TireTiltTests.Failed;

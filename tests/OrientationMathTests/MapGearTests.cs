@@ -25,6 +25,9 @@ namespace NOReplay.OrientationTests
             Expect(DebrisLife.Expired(true, 20f, 1f, 14f), "debris ends when replay time passes its life");
             Expect(DebrisLife.Expired(true, 0.5f, 1f, 14f), "seeking before the break removes the piece");
             Expect(DebrisLife.Expired(false, 5f, 1f, 14f), "leaving the replay removes the piece");
+            Expect(!DebrisLife.Expired(true, 30f, 1f, 14f, -1f), "a piece still in the air is not culled");
+            Expect(!DebrisLife.Expired(true, 20f, 1f, 14f, 10f), "the rest lifetime starts at the ground hit");
+            Expect(DebrisLife.Expired(true, 25f, 1f, 14f, 10f), "fourteen seconds after landing the piece is removed");
             if (Failed == 0) System.Console.WriteLine("map/gear ok");
         }
 

@@ -28,12 +28,17 @@ namespace NOReplay
     {
         public float Born;
         public float Life = 14f;
+        /// <summary>Airframe pieces stay until they land, then for <see cref="Life"/> seconds.</summary>
+        public bool WaitForGround;
+        /// <summary>Replay time of the ground hit. Zero until that time is known.</summary>
+        public float RestAt;
 
         void Update()
         {
             bool playing = Plugin.CurrentDoc != null;
             float now = Plugin.Clock != null ? Plugin.Clock.Time : 0f;
-            if (!DebrisLife.Expired(playing, now, Born, Life)) return;
+            float rest = WaitForGround ? (RestAt > 0f ? RestAt : -1f) : Born;
+            if (!DebrisLife.Expired(playing, now, Born, Life, rest)) return;
             Destroy(gameObject);
         }
     }

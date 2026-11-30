@@ -826,6 +826,7 @@ namespace NOReplay
                 _seekResume = false;
                 SpawnRush = false;
                 Log.LogInfo($"Loaded [{index + 1}/{_replayFiles.Count}]: {Path.GetFileName(path)}");
+                Log.LogInfo("Debris playback debris-2");
                 int players = 0;
                 foreach (var o in doc.Objects)
                     if (!string.IsNullOrEmpty(PlayerNameFromCallSign(o.CallSign))) players++;

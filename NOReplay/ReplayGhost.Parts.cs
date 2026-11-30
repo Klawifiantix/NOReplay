@@ -25,12 +25,13 @@ namespace NOReplay
         float _structPrev = -1f;
         int _partMissLog;
 
-        const float DebrisLife = 14f;
+        const float DebrisSeconds = 14f;
         const float FxLife = 8f;
         const float PartFxLife = 30f;
         const float BreakFxRange = 5000f;
         const float PartJump = 2f;
         const int DebrisCap = 24;
+        const int RotorDebrisCap = 24;
 
         static FieldInfo? _disintegrate;
         static FieldInfo? _disintegrateFx;
@@ -75,6 +76,16 @@ namespace NOReplay
             public Vector3 HeldVel;
             public Vector3 HeldAng;
             public float Born;
+            public bool Flight;
+            public bool Rotor;
+            public bool Wet;
+            public bool WetHeld;
+            public Vector3 Origin;
+            public Quaternion Rot0;
+            public DebrisFlight.Throw Throw;
+            public float GroundY;
+            public int Seed;
+            public Vector3[]? ChildHome;
         }
 
         bool RendererForcedOff(Renderer r)
@@ -185,12 +196,17 @@ namespace NOReplay
             // Every reverse frame is a rewind. Rebuilding part visibility on
             // each of them walks every broken part. Only a real jump does that.
             bool bigRewind = rewound && _structPrev - now > PartJump;
-            bool crossing = allowSpawn && !baseline && !jumped && !rewound && now > _structPrev;
+            // A dead airframe still has part rows after Visible=0. Those must spawn.
+            // Ships keep the old gate.
+            bool partsDue = allowSpawn || AirframeFx();
+            bool crossing = partsDue && !baseline && !jumped && !rewound && now > _structPrev;
             if (jumped || bigRewind)
                 ClearDebris();
             else
                 ClearDebrisAfter(now);
-            if (crossing)
+            if (baseline || jumped || bigRewind)
+                SpawnDue(events, now);
+            else if (crossing)
                 SpawnCrossed(events, _structPrev, now);
             if (baseline || jumped || bigRewind || count != _partVisCount)
             {
@@ -294,6 +310,11 @@ namespace NOReplay
             }
         }
 
+        void SpawnDue(ReplayObject[] events, float now)
+        {
+            SpawnCrossed(events, now - DebrisSeconds, now);
+        }
+
         void SpawnCrossed(ReplayObject[] events, float prev, float now)
         {
             var unit = StructureUnit();
@@ -312,8 +333,12 @@ namespace NOReplay
                     {
                         Vector3 pos = segTr != null ? segTr.position : transform.position;
                         Quaternion rot = segTr != null ? segTr.rotation : transform.rotation;
-                        SpawnBreakEffects(unit, ev, pos, rot, when);
-                        SpawnMeshDebris(segTr, segRend, when, BreakVelocity(ev, pos), 8f);
+                        if (AirframeFx() && segTr != null)
+                            DetachPose(segTr, when, out pos, out rot);
+                        var made = SpawnMeshDebris(segTr, segRend, when, BreakVelocity(ev, pos), 8f);
+                        if (made == null)
+                            SpawnBreakEffects(unit, ev, pos, rot, when);
+                        if (AirframeFx()) LogDebrisPiece(ev, made);
                     }
                     continue;
                 }
@@ -321,6 +346,8 @@ namespace NOReplay
                 if (part == null) continue;
                 Vector3 p = part.transform.position;
                 Quaternion q = part.transform.rotation;
+                if (AirframeFx())
+                    DetachPose(part.transform, when, out p, out q);
                 if (!AirframeFx())
                 {
                     SpawnLegacyPartEffects(part, p, q, when);
@@ -329,10 +356,36 @@ namespace NOReplay
                     continue;
                 }
                 GameObject? debris = null;
-                if (!IsFragment(ev))
+                if (AirframeFx() || !IsFragment(ev))
                     debris = SpawnPartDebris(part, when, BreakVelocity(ev, p));
+                if (AirframeFx()) LogDebrisPiece(ev, debris);
                 SpawnPartEffects(part, p, q, when, debris, !IsFragment(ev));
             }
+        }
+
+        void DetachPose(Transform part, float when, out Vector3 pos, out Quaternion rot)
+        {
+            pos = part.position;
+            rot = part.rotation;
+            float now = Plugin.Clock != null ? Plugin.Clock.Time : when;
+            if (!AircraftPose(when, out var thenP, out var thenR)) return;
+            if (!AircraftPose(now, out var nowP, out var nowR)) return;
+            Vector3 local = Quaternion.Inverse(nowR) * (part.position - nowP);
+            pos = thenP + thenR * local;
+            rot = thenR * Quaternion.Inverse(nowR) * part.rotation;
+        }
+
+        bool AircraftPose(float t, out Vector3 pos, out Quaternion rot)
+        {
+            pos = Vector3.zero;
+            rot = Quaternion.identity;
+            if (Track == null || !Track.TrySample(t, out var s)) return false;
+            pos = Plugin.GlobalToLocal(s.X, s.Y, s.Z);
+            if (s.HasQuat)
+                rot = new Quaternion(s.Qx, s.Qy, s.Qz, s.Qw);
+            else
+                rot = Quaternion.Euler(-s.Pitch, s.Yaw, -s.Roll);
+            return true;
         }
 
         Vector3 BreakVelocity(ReplayObject ev, Vector3 worldPos)
@@ -383,18 +436,14 @@ namespace NOReplay
             if (PrefabRidesPart(prefab) || prefab.GetComponentInChildren<DamageParticles>(true) != null)
             {
                 if (debris != null)
-                {
                     SpawnFallFx(prefab, pos, rot, when, debris);
-                    var stump = StumpAnchor(part);
-                    if (stump != null)
-                        SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
-                }
                 else
                     SpawnHeldFx(prefab, pos, rot, when, part.transform, PartFxLife);
                 return;
             }
-            // Explosion flash and smoke columns stay in the world. The game only
-            // leaves a prefab on the falling part when its root is DamageParticles.
+            // A mesh copy already shows the broken part. The disintegration
+            // prefab without fire is the old particle debris, so it is not spawned again.
+            if (debris != null) return;
             SpawnFx(prefab, pos, rot, when);
         }
 
@@ -427,12 +476,7 @@ namespace NOReplay
         {
             if (prefab == null || !seen.Add(prefab.GetInstanceID())) return;
             if (debris != null)
-            {
                 SpawnFallFx(prefab, pos, rot, when, debris);
-                var stump = StumpAnchor(part);
-                if (stump != null)
-                    SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
-            }
             else
                 SpawnHeldFx(prefab, pos, rot, when, part.transform, PartFxLife);
         }
@@ -466,20 +510,15 @@ namespace NOReplay
         void PlaceEngineFx(GameObject? prefab, Transform? anchor, UnitPart part, Vector3 pos, Quaternion rot, float when, GameObject? debris, HashSet<int> seen)
         {
             if (prefab == null || !seen.Add(prefab.GetInstanceID())) return;
-            bool fell = anchor != null && (anchor == part.transform || anchor.IsChildOf(part.transform));
             Vector3 at = anchor != null ? anchor.position : pos;
             Quaternion facing = anchor != null ? anchor.rotation : rot;
-            if (fell && debris != null)
+            if (debris != null)
             {
                 SpawnFallFx(prefab, at, facing, when, debris);
-                var stump = StumpAnchor(part);
-                if (stump != null && stump != anchor)
-                    SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
+                return;
             }
-            else if (anchor != null)
+            if (anchor != null)
                 SpawnHeldFx(prefab, at, facing, when, anchor, PartFxLife);
-            else if (debris != null)
-                SpawnFallFx(prefab, pos, rot, when, debris);
             else
                 SpawnFx(prefab, pos, rot, when);
         }
@@ -582,9 +621,13 @@ namespace NOReplay
             // Parent while the debris body is still dynamic, so DamageParticles.Awake
             // follows that body instead of starting the 1.5s cull timer.
             go.transform.SetParent(debris.transform, false);
+            // No rigidbody on a clock-driven piece. Clear the cull flag before
+            // Awake, or DamageParticles dies 1.5s after it wakes.
+            bool dynamic = debris.GetComponent<Rigidbody>() != null;
+            if (!dynamic) NeutralizeFx(go);
             go.SetActive(true);
             go.transform.SetPositionAndRotation(pos, rot);
-            NeutralizeFx(go);
+            if (dynamic) NeutralizeFx(go);
             PlayParticles(go);
             ArmTrail(go, body);
             _fxBits.Add(new FallingBit
@@ -715,6 +758,18 @@ namespace NOReplay
                     _bits.RemoveAt(i);
                     continue;
                 }
+                if (bit.Flight)
+                {
+                    if (FlightExpired(bit, now))
+                    {
+                        ReleaseHost(bit.Go);
+                        UnityEngine.Object.Destroy(bit.Go);
+                        _bits.RemoveAt(i);
+                        continue;
+                    }
+                    PlaceFlight(bit, now);
+                    continue;
+                }
                 if (bit.Life > 0f && now > bit.Time + bit.Life)
                 {
                     ReleaseHost(bit.Go);
@@ -758,11 +813,25 @@ namespace NOReplay
                     _fxBits.RemoveAt(i);
                     continue;
                 }
+                bool wet = HostWet(bit.Host);
+                if (wet)
+                {
+                    if (!bit.WetHeld)
+                    {
+                        StopFxParticles(bit.Go);
+                        bit.WetHeld = true;
+                    }
+                }
+                else if (bit.WetHeld)
+                {
+                    bit.WetHeld = false;
+                    if (!paused) PlayParticles(bit.Go);
+                }
                 if (!bit.Grounded && ShouldGroundFx(bit, sea))
                     GroundFx(bit);
                 if (!bit.Grounded && bit.Anchor != null)
                     StickToAnchor(bit);
-                if (!paused && now > bit.Time + 2f && FxSpent(bit.Go))
+                if (!paused && !bit.WetHeld && now > bit.Time + 2f && FxSpent(bit.Go))
                 {
                     UnityEngine.Object.Destroy(bit.Go);
                     _fxBits.RemoveAt(i);
@@ -776,7 +845,7 @@ namespace NOReplay
                         bit.ParticlesPaused = true;
                     }
                 }
-                else if (bit.ParticlesPaused && !bit.Grounded)
+                else if (bit.ParticlesPaused && !bit.Grounded && !bit.WetHeld)
                 {
                     SetFxPaused(bit.Go, false);
                     bit.ParticlesPaused = false;
@@ -966,11 +1035,28 @@ namespace NOReplay
                 if (cols[i] != null) cols[i].enabled = false;
         }
 
+        int FlightCount(bool rotor)
+        {
+            int n = 0;
+            for (int i = 0; i < _bits.Count; i++)
+            {
+                var bit = _bits[i];
+                if (!bit.Flight || bit.Go == null || bit.Rotor != rotor) continue;
+                n++;
+            }
+            return n;
+        }
+
         GameObject? SpawnPartDebris(UnitPart part, float when, Vector3 vel)
         {
-            if (_bits.Count >= DebrisCap) return null;
+            if (AirframeFx())
+            {
+                if (FlightCount(false) >= DebrisCap) return null;
+            }
+            else if (_bits.Count >= DebrisCap) return null;
             var skip = DisintegrateIds(part);
             var root = new GameObject("NOReplay_Debris");
+            root.transform.SetParent(null, false);
             root.transform.SetPositionAndRotation(part.transform.position, part.transform.rotation);
             root.transform.localScale = SanitizedScale(part.transform, "part " + part.name);
             int copied = CopyMeshes(part.transform, root.transform, skip, 80);
@@ -979,13 +1065,51 @@ namespace NOReplay
                 UnityEngine.Object.Destroy(root);
                 return null;
             }
-            return FinishDebris(root, when, vel, part.mass > 0.1f ? part.mass : 40f);
+            return FinishDebris(root, when, vel, part.mass > 0.1f ? part.mass : 40f, rotor: false);
         }
 
-        void SpawnMeshDebris(Transform? seg, Renderer? rend, float when, Vector3 vel, float mass)
+        void LogDebrisPiece(ReplayObject ev, GameObject? made)
         {
-            if (_bits.Count >= DebrisCap || seg == null) return;
+            float y = float.NaN;
+            float ground = float.NaN;
+            float hit = float.NaN;
+            if (made != null)
+            {
+                for (int i = _bits.Count - 1; i >= 0; i--)
+                {
+                    if (_bits[i].Go != made) continue;
+                    y = _bits[i].Origin.y;
+                    ground = _bits[i].GroundY;
+                    hit = DebrisFlight.ImpactTime(y, _bits[i].Throw.Vy, ground);
+                    break;
+                }
+                if (float.IsNaN(y))
+                    y = ToLocal(made.transform.position).y;
+            }
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string hitText = float.IsNaN(hit) || float.IsPositiveInfinity(hit) ? "na" : hit.ToString("0.00", inv);
+            string groundText = float.IsNaN(ground) ? "na" : ground.ToString("0.0", inv);
+            string yText = float.IsNaN(y) ? "na" : y.ToString("0.0", inv);
+            string kind = string.IsNullOrEmpty(ev.PartKind) ? "-" : ev.PartKind;
+            string path = string.IsNullOrEmpty(ev.PartPath) ? "-" : ev.PartPath;
+            Plugin.Log?.LogInfo("Debris piece kind=" + kind
+                + " path=" + path
+                + " y=" + yText
+                + " ground=" + groundText
+                + " hit=" + hitText
+                + " mesh=" + (made != null ? "1" : "0"));
+        }
+
+        GameObject? SpawnMeshDebris(Transform? seg, Renderer? rend, float when, Vector3 vel, float mass)
+        {
+            if (seg == null) return null;
+            if (AirframeFx())
+            {
+                if (FlightCount(true) >= RotorDebrisCap) return null;
+            }
+            else if (_bits.Count >= DebrisCap) return null;
             var root = new GameObject("NOReplay_Debris");
+            root.transform.SetParent(null, false);
             root.transform.SetPositionAndRotation(seg.position, seg.rotation);
             root.transform.localScale = SanitizedScale(seg, "segment " + seg.name);
             int copied = CopyMeshes(seg, root.transform, null, 8);
@@ -996,16 +1120,16 @@ namespace NOReplay
             if (copied == 0)
             {
                 UnityEngine.Object.Destroy(root);
-                return;
+                return null;
             }
-            FinishDebris(root, when, vel, mass);
+            return FinishDebris(root, when, vel, mass, rotor: true);
         }
 
-        GameObject FinishDebris(GameObject root, float when, Vector3 vel, float mass)
+        GameObject FinishDebris(GameObject root, float when, Vector3 vel, float mass, bool rotor)
         {
             bool air = AirframeFx();
             if (air)
-                root.AddComponent<ReplayDebrisSink>();
+                return FinishFlight(root, when, vel, rotor);
             var sphere = root.AddComponent<SphereCollider>();
             var rends = root.GetComponentsInChildren<Renderer>(true);
             if (rends.Length > 0)
@@ -1028,21 +1152,141 @@ namespace NOReplay
             rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 2.5f;
             var life = root.AddComponent<ReplayDebrisLife>();
             life.Born = when;
-            life.Life = DebrisLife;
-            if (!air)
-            {
-                _bits.Add(new FallingBit { Go = root, Time = when });
-                return root;
-            }
+            life.Life = DebrisSeconds;
+            _bits.Add(new FallingBit { Go = root, Time = when });
+            return root;
+        }
+
+        GameObject FinishFlight(GameObject root, float when, Vector3 vel, bool rotor)
+        {
+            var origin = ToLocal(root.transform.position);
+            var localVel = ToLocalDir(vel);
+            var arc = DebrisFlight.FromVelocity(localVel.x, localVel.y, localVel.z);
+            float ground = ProbeLocalGround(origin, arc);
+            var homes = new Vector3[root.transform.childCount];
+            for (int i = 0; i < homes.Length; i++)
+                homes[i] = root.transform.GetChild(i).localPosition;
+            var life = root.AddComponent<ReplayDebrisLife>();
+            life.Born = when;
+            life.Life = DebrisSeconds;
+            life.WaitForGround = true;
+            int seed = (int)(localVel.x * 100f) ^ (int)(localVel.z * 100f) * 17;
             _bits.Add(new FallingBit
             {
                 Go = root,
                 Time = when,
-                Life = DebrisLife,
-                Drive = rb,
+                Life = DebrisSeconds,
+                Flight = true,
+                Rotor = rotor,
+                Origin = origin,
+                Rot0 = root.transform.rotation,
+                Throw = arc,
+                GroundY = ground,
+                Seed = seed,
+                ChildHome = homes,
                 Born = Time.time
             });
+            PlaceFlight(_bits[_bits.Count - 1], when);
             return root;
+        }
+
+        void PlaceFlight(FallingBit bit, float now)
+        {
+            if (bit.Go == null) return;
+            float age = now - bit.Time;
+            var o = bit.Origin;
+            DebrisFlight.Place(age, o.x, o.y, o.z, bit.Throw, bit.GroundY, out float x, out float y, out float z);
+            float spin = DebrisFlight.SpinAge(age, o.y, bit.Throw.Vy, bit.GroundY);
+            var axis = new Vector3(bit.Throw.Ax, bit.Throw.Ay, bit.Throw.Az);
+            var rot = Quaternion.AngleAxis(spin * bit.Throw.Spin * Mathf.Rad2Deg, axis) * bit.Rot0;
+            bit.Go.transform.SetPositionAndRotation(ToWorld(new Vector3(x, y, z)), rot);
+            ApplySplit(bit, age);
+            float hit = DebrisFlight.ImpactTime(o.y, bit.Throw.Vy, bit.GroundY);
+            bit.Wet = age + 0.0001f >= hit && bit.GroundY <= SeaY() + 0.15f;
+            var life = bit.Go.GetComponent<ReplayDebrisLife>();
+            if (life != null)
+            {
+                life.WaitForGround = true;
+                if (!float.IsPositiveInfinity(hit))
+                    life.RestAt = bit.Time + hit;
+            }
+        }
+
+        bool FlightExpired(FallingBit bit, float now)
+        {
+            float hit = DebrisFlight.ImpactTime(bit.Origin.y, bit.Throw.Vy, bit.GroundY);
+            float rest = float.IsPositiveInfinity(hit) ? -1f : bit.Time + hit;
+            float life = bit.Life > 0f ? bit.Life : DebrisSeconds;
+            return DebrisLife.Expired(Plugin.CurrentDoc != null, now, bit.Time, life, rest);
+        }
+
+        void ApplySplit(FallingBit bit, float age)
+        {
+            var homes = bit.ChildHome;
+            if (homes == null || homes.Length < 2 || bit.Go == null) return;
+            var tr = bit.Go.transform;
+            int n = homes.Length < tr.childCount ? homes.Length : tr.childCount;
+            float hit = DebrisFlight.ImpactTime(bit.Origin.y, bit.Throw.Vy, bit.GroundY);
+            for (int c = 0; c < n; c++)
+            {
+                var ch = tr.GetChild(c);
+                if (ch == null) continue;
+                DebrisFlight.SplitOffset(c, n, age, hit, bit.Seed, out float ox, out float oy, out float oz);
+                ch.position = tr.TransformPoint(homes[c]) + new Vector3(ox, oy, oz);
+            }
+        }
+
+        float ProbeLocalGround(Vector3 origin, DebrisFlight.Throw arc)
+        {
+            float sea = SeaY();
+            float t = DebrisFlight.ImpactTime(origin.y, arc.Vy, sea);
+            if (float.IsPositiveInfinity(t) || t > 40f) t = 12f;
+            DebrisFlight.Place(t, origin.x, origin.y, origin.z, arc, sea, out float x, out _, out float z);
+            var from = ToWorld(new Vector3(x, Mathf.Max(origin.y, sea) + 4000f, z));
+            var hits = Physics.RaycastAll(from, Vector3.down, 8000f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            float best = sea;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                var hit = hits[i];
+                if (hit.collider == null) continue;
+                var tr = hit.collider.transform;
+                // A unit, a weapon, or this airframe is not the ground. Landing on one froze the piece in the air.
+                if (tr.IsChildOf(transform) || tr.GetComponentInParent<ReplayGhost>() != null)
+                    continue;
+                float ly = ToLocal(hit.point).y;
+                if (ly > origin.y - 1.5f) continue;
+                if (ly < sea - 2f) continue;
+                if (ly > best) best = ly;
+            }
+            return best;
+        }
+
+        bool HostWet(GameObject? host)
+        {
+            if (host == null) return false;
+            for (int i = 0; i < _bits.Count; i++)
+            {
+                if (_bits[i].Go == host) return _bits[i].Wet;
+            }
+            return false;
+        }
+
+        static Vector3 ToLocal(Vector3 world)
+        {
+            var datum = Plugin.Datum;
+            return datum != null ? datum.InverseTransformPoint(world) : world;
+        }
+
+        static Vector3 ToLocalDir(Vector3 worldDir)
+        {
+            var datum = Plugin.Datum;
+            return datum != null ? datum.InverseTransformDirection(worldDir) : worldDir;
+        }
+
+        static Vector3 ToWorld(Vector3 local)
+        {
+            var datum = Plugin.Datum;
+            return datum != null ? datum.TransformPoint(local) : local;
         }
 
         static int CopyMeshes(Transform src, Transform dst, HashSet<int>? skip, int cap)
@@ -1123,7 +1367,7 @@ namespace NOReplay
                 {
                     var life = hinge.gameObject.AddComponent<ReplayDebrisLife>();
                     life.Born = now;
-                    life.Life = DebrisLife;
+                    life.Life = DebrisSeconds;
                 }
             }
         }

@@ -438,8 +438,9 @@ namespace NOReplay
                     SpawnHeldFx(prefab, pos, rot, when, part.transform, PartFxLife);
                 return;
             }
-            // Explosion flash and smoke columns stay in the world. The game only
-            // leaves a prefab on the falling part when its root is DamageParticles.
+            // A mesh copy already shows the broken part. The disintegration
+            // prefab without fire is the old particle debris, so it is not spawned again.
+            if (debris != null) return;
             SpawnFx(prefab, pos, rot, when);
         }
 
@@ -764,16 +765,23 @@ namespace NOReplay
                     _bits.RemoveAt(i);
                     continue;
                 }
+                if (bit.Flight)
+                {
+                    if (FlightExpired(bit, now))
+                    {
+                        ReleaseHost(bit.Go);
+                        UnityEngine.Object.Destroy(bit.Go);
+                        _bits.RemoveAt(i);
+                        continue;
+                    }
+                    PlaceFlight(bit, now);
+                    continue;
+                }
                 if (bit.Life > 0f && now > bit.Time + bit.Life)
                 {
                     ReleaseHost(bit.Go);
                     UnityEngine.Object.Destroy(bit.Go);
                     _bits.RemoveAt(i);
-                    continue;
-                }
-                if (bit.Flight)
-                {
-                    PlaceFlight(bit, now);
                     continue;
                 }
                 if (bit.Drive == null) continue;
@@ -1113,6 +1121,7 @@ namespace NOReplay
             var life = root.AddComponent<ReplayDebrisLife>();
             life.Born = when;
             life.Life = DebrisLife;
+            life.WaitForGround = true;
             int seed = (int)(localVel.x * 100f) ^ (int)(localVel.z * 100f) * 17;
             _bits.Add(new FallingBit
             {
@@ -1145,6 +1154,21 @@ namespace NOReplay
             ApplySplit(bit, age);
             float hit = DebrisFlight.ImpactTime(o.y, bit.Throw.Vy, bit.GroundY);
             bit.Wet = age + 0.0001f >= hit && bit.GroundY <= SeaY() + 0.15f;
+            var life = bit.Go.GetComponent<ReplayDebrisLife>();
+            if (life != null)
+            {
+                life.WaitForGround = true;
+                if (!float.IsPositiveInfinity(hit))
+                    life.RestAt = bit.Time + hit;
+            }
+        }
+
+        bool FlightExpired(FallingBit bit, float now)
+        {
+            float hit = DebrisFlight.ImpactTime(bit.Origin.y, bit.Throw.Vy, bit.GroundY);
+            float rest = float.IsPositiveInfinity(hit) ? -1f : bit.Time + hit;
+            float life = bit.Life > 0f ? bit.Life : DebrisLife;
+            return DebrisLife.Expired(Plugin.CurrentDoc != null, now, bit.Time, life, rest);
         }
 
         void ApplySplit(FallingBit bit, float age)
@@ -1166,27 +1190,26 @@ namespace NOReplay
         float ProbeLocalGround(Vector3 origin, DebrisFlight.Throw arc)
         {
             float sea = SeaY();
-            float ground = sea;
-            for (int pass = 0; pass < 2; pass++)
+            float t = DebrisFlight.ImpactTime(origin.y, arc.Vy, sea);
+            if (float.IsPositiveInfinity(t) || t > 40f) t = 12f;
+            DebrisFlight.Place(t, origin.x, origin.y, origin.z, arc, sea, out float x, out _, out float z);
+            var from = ToWorld(new Vector3(x, Mathf.Max(origin.y, sea) + 4000f, z));
+            var hits = Physics.RaycastAll(from, Vector3.down, 8000f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            float best = sea;
+            for (int i = 0; i < hits.Length; i++)
             {
-                float t = DebrisFlight.ImpactTime(origin.y, arc.Vy, ground);
-                if (float.IsPositiveInfinity(t) || t > 20f) t = 8f;
-                DebrisFlight.Place(t, origin.x, origin.y, origin.z, arc, ground, out float x, out _, out float z);
-                var from = ToWorld(new Vector3(x, origin.y + 250f, z));
-                if (!Physics.Raycast(from, Vector3.down, out var hit, 1200f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-                    break;
-                if (hit.collider != null && hit.collider.transform.IsChildOf(transform))
-                    break;
+                var hit = hits[i];
+                if (hit.collider == null) continue;
+                var tr = hit.collider.transform;
+                // A unit, a weapon, or this airframe is not the ground. Landing on one froze the piece in the air.
+                if (tr.IsChildOf(transform) || tr.GetComponentInParent<ReplayGhost>() != null)
+                    continue;
                 float ly = ToLocal(hit.point).y;
-                if (ly < sea) ly = sea;
-                if (Mathf.Abs(ly - ground) < 0.25f)
-                {
-                    ground = ly;
-                    break;
-                }
-                ground = ly;
+                if (ly > origin.y - 1.5f) continue;
+                if (ly < sea - 2f) continue;
+                if (ly > best) best = ly;
             }
-            return ground;
+            return best;
         }
 
         bool HostWet(GameObject? host)

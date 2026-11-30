@@ -8,9 +8,20 @@ namespace NOReplay
     {
         public static bool Expired(bool playing, float now, float born, float life)
         {
+            return Expired(playing, now, born, life, born);
+        }
+
+        /// <summary>
+        /// <paramref name="restAt"/> is the replay time the piece meets the ground.
+        /// Negative means it is still in the air, so the life has not started.
+        /// Seeking back before <paramref name="born"/> still removes it.
+        /// </summary>
+        public static bool Expired(bool playing, float now, float born, float life, float restAt)
+        {
             if (!playing) return true;
             if (now + 0.02f < born) return true;
-            return life > 0f && now > born + life;
+            if (restAt < 0f) return false;
+            return life > 0f && now > restAt + life;
         }
     }
 }

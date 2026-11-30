@@ -1564,6 +1564,8 @@ namespace NOReplay
                 _prevZ = gz;
                 _prevLocalPos = p;
                 _prevT = Plugin.Clock.Time;
+                // The hull is hidden, but a part that already broke off still has to fall.
+                if (_air) SyncBreakFx();
                 ReplayPerf.Add("late-asleep", ReplayPerf.Stamp() - mark);
                 return;
             }

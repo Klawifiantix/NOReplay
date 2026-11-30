@@ -144,6 +144,7 @@ namespace NOReplay
         bool _ship;
         bool _ordnance;
         internal bool IsOrdnancePublic => _ordnance;
+        internal bool IsFlare => IsFlareTrack();
         bool _neutral;
         bool _haveThr;
         float _thr;
@@ -540,6 +541,9 @@ namespace NOReplay
 
         void UpdateMotion()
         {
+            // A paused clock with no seek has nothing new to write. The frame
+            // pause or seek begins still runs, so rotors and audio can stop.
+            if (PauseSettled()) return;
             // Runs at DefaultExecutionOrder(-200), after FixedUpdate() and before SlowUpdateRunner / Downwash / DownwashEffect Update().
             if (_air && !_neutral)
             {
@@ -868,21 +872,67 @@ namespace NOReplay
 
         static bool IsLoadoutProp(string n)
         {
+            if (string.IsNullOrEmpty(n)) return false;
             return n.IndexOf("ladder", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("stair", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("boarding", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("gantry", StringComparison.OrdinalIgnoreCase) >= 0
-                || n.IndexOf("scaffold", StringComparison.OrdinalIgnoreCase) >= 0;
+                || n.IndexOf("scaffold", StringComparison.OrdinalIgnoreCase) >= 0
+                || n.IndexOf("airstair", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        Transform[] _ladderHide = Array.Empty<Transform>();
+        int _ladderRescan;
+
+        static bool IsLoadoutTransform(Transform t)
+        {
+            if (IsLoadoutProp(t.name)) return true;
+            var filter = t.GetComponent<MeshFilter>();
+            if (filter != null && filter.sharedMesh != null && IsLoadoutProp(filter.sharedMesh.name))
+                return true;
+            var behs = t.GetComponents<MonoBehaviour>();
+            for (int i = 0; i < behs.Length; i++)
+            {
+                var beh = behs[i];
+                if (beh != null && IsLoadoutProp(beh.GetType().Name)) return true;
+            }
+            return false;
+        }
+
+        internal static void HideLoadoutProps(GameObject go)
+        {
+            if (go == null) return;
+            var trs = go.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < trs.Length; i++)
+            {
+                var t = trs[i];
+                if (t == null || t == go.transform) continue;
+                if (!IsLoadoutTransform(t)) continue;
+                if (t.gameObject.activeSelf) t.gameObject.SetActive(false);
+            }
         }
 
         void HideLoadoutBits()
         {
             var trs = GetComponentsInChildren<Transform>(true);
+            var found = new System.Collections.Generic.List<Transform>();
             for (int i = 0; i < trs.Length; i++)
             {
                 var t = trs[i];
                 if (t == null || t == transform) continue;
-                if (IsLoadoutProp(t.name))
+                if (!IsLoadoutTransform(t)) continue;
+                found.Add(t);
+                t.gameObject.SetActive(false);
+            }
+            _ladderHide = found.ToArray();
+        }
+
+        void ReapplyLadders()
+        {
+            for (int i = 0; i < _ladderHide.Length; i++)
+            {
+                var t = _ladderHide[i];
+                if (t != null && t.gameObject.activeSelf)
                     t.gameObject.SetActive(false);
             }
         }
@@ -1214,6 +1264,94 @@ namespace NOReplay
 
         void LateUpdateMotion()
         {
+            if (PauseSettled())
+            {
+                if (PauseCameraMoved()) RefreshPauseSleep();
+                HoldLadders();
+                return;
+            }
+            LateUpdateMotionRun();
+            NotePauseHeld();
+        }
+
+        int _pauseSerial = int.MinValue;
+        bool _pauseReady;
+        static Vector3 _pauseCam;
+        static int _pauseCamFrame = -1;
+        static bool _pauseCamMoved;
+
+        bool PauseSettled()
+        {
+            var clock = Plugin.Clock;
+            if (clock == null || Plugin.CurrentDoc == null || !clock.Paused)
+            {
+                _pauseReady = false;
+                return false;
+            }
+            if (clock.SeekSerial != _pauseSerial)
+            {
+                _pauseSerial = clock.SeekSerial;
+                _pauseReady = false;
+                return false;
+            }
+            return _pauseReady;
+        }
+
+        void NotePauseHeld()
+        {
+            var clock = Plugin.Clock;
+            if (clock != null && clock.Paused && Plugin.CurrentDoc != null)
+            {
+                _pauseSerial = clock.SeekSerial;
+                _pauseReady = true;
+            }
+            else
+                _pauseReady = false;
+        }
+
+        static bool PauseCameraMoved()
+        {
+            int frame = Time.frameCount;
+            if (_pauseCamFrame == frame) return _pauseCamMoved;
+            _pauseCamFrame = frame;
+            var cam = Plugin.MainCamera();
+            if (cam == null)
+            {
+                _pauseCamMoved = false;
+                return false;
+            }
+            Vector3 p = cam.transform.position;
+            _pauseCamMoved = (p - _pauseCam).sqrMagnitude > 0.01f;
+            _pauseCam = p;
+            return _pauseCamMoved;
+        }
+
+        void RefreshPauseSleep()
+        {
+            if (_ordnance || Track == null) return;
+            if (IsFar())
+            {
+                if (!_asleep) EnterSleep();
+            }
+            else if (_asleep)
+                ExitSleep();
+        }
+
+        void HoldLadders()
+        {
+            if (!_air) return;
+            if (_ladderRescan < 3 && (Time.frameCount & 31) == 0)
+            {
+                _ladderRescan++;
+                HideLoadoutBits();
+            }
+            else
+                ReapplyLadders();
+        }
+
+        void LateUpdateMotionRun()
+        {
+            NoteSeekWake();
             long mark = ReplayPerf.Stamp();
             ApplyLock();
             ReplayPerf.Add("late-lock", ReplayPerf.Stamp() - mark);
@@ -1352,8 +1490,6 @@ namespace NOReplay
             else if (!_visible) SetGhostVisible(true);
             if (_ship && ShipIsDead(Plugin.Clock.Time))
                 Plugin.SetMapIcon(gameObject, false);
-            if (_asleep && (_air || _ship))
-                ExitSleep();
             ReplayPerf.Add("late-show", ReplayPerf.Stamp() - mark);
             mark = ReplayPerf.Stamp();
             if (!Track.TrySample(Plugin.Clock.Time, out var s))
@@ -1409,7 +1545,7 @@ namespace NOReplay
                 QuietLasers();
                 QuietChutes();
             }
-            if (!_air && !_ship && !_ordnance)
+            if (!_ordnance)
             {
                 if (IsFar())
                 {
@@ -1419,7 +1555,8 @@ namespace NOReplay
                     ExitSleep();
             }
             if (_ship) SyncCasePattern(drive);
-            if (_asleep && !_air && !_ship && !_ordnance)
+            HoldLadders();
+            if (_asleep && !_ordnance)
             {
                 HoldAsleepBodies();
                 _prevX = gx;
@@ -2343,13 +2480,28 @@ namespace NOReplay
             }
         }
 
+        int _seenSeek = -1;
+
+        void NoteSeekWake()
+        {
+            var clock = Plugin.Clock;
+            if (clock == null) return;
+            int serial = clock.SeekSerial;
+            if (serial == _seenSeek) return;
+            _seenSeek = serial;
+            if (_asleep) ExitSleep();
+        }
+
         bool IsFar()
         {
             var cam = Plugin.MainCamera();
             if (cam == null) return false;
-            float lim = (_air || _ordnance) ? AirVis : GroundVis;
+            if (gameObject == Plugin._ghost) return false;
+            float lim = _ordnance ? AirVis : GroundVis;
             return (transform.position - cam.transform.position).sqrMagnitude > lim * lim;
         }
+
+        bool[] _sleepChildOn = Array.Empty<bool>();
 
         void EnterSleep()
         {
@@ -2359,9 +2511,14 @@ namespace NOReplay
             SilenceSources();
             SetVisible(false);
             var tr = transform;
-            for (int i = 0; i < tr.childCount; i++)
+            int n = tr.childCount;
+            if (_sleepChildOn.Length < n)
+                _sleepChildOn = new bool[n];
+            for (int i = 0; i < n; i++)
             {
                 var ch = tr.GetChild(i);
+                bool on = ch != null && ch.gameObject.activeSelf;
+                _sleepChildOn[i] = on;
                 if (ch != null) ch.gameObject.SetActive(false);
             }
         }
@@ -2371,14 +2528,21 @@ namespace NOReplay
             _asleep = false;
             _rbHeld = false;
             var tr = transform;
-            for (int i = 0; i < tr.childCount; i++)
+            int n = tr.childCount;
+            for (int i = 0; i < n; i++)
             {
                 var ch = tr.GetChild(i);
-                if (ch != null) ch.gameObject.SetActive(true);
+                if (ch == null) continue;
+                // Only children that were on before the sleep come back.
+                // A boarding ladder that the prefab or HideLoadoutBits left off stays off.
+                bool was = i < _sleepChildOn.Length && _sleepChildOn[i];
+                if (was && !IsLoadoutProp(ch.name))
+                    ch.gameObject.SetActive(true);
             }
             SetVisible(true);
             ResumeGuns();
             ReapplyReplayHides();
+            HideLoadoutBits();
             if (!_air && !_ship && !_ordnance)
                 Plugin.KillLaserBeams(gameObject);
         }

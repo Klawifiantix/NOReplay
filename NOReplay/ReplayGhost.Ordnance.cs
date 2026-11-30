@@ -96,6 +96,7 @@ namespace NOReplay
         {
             if (_spawnedWreck != null)
             {
+                DropLoose(_spawnedWreck);
                 ReplayPerf.Died(LifeKind.Wreck);
                 UnityEngine.Object.Destroy(_spawnedWreck);
                 _spawnedWreck = null;
@@ -716,10 +717,10 @@ namespace NOReplay
                 }
                 bool wasActive = fx.activeSelf;
                 fx.SetActive(false);
-                GameObject go;
-                try { go = UnityEngine.Object.Instantiate(fx, pos, Quaternion.identity); }
+                GameObject? go = null;
+                try { go = Plugin.RentEffect(fx, pos, Quaternion.identity, LifeKind.Explosion); }
                 finally { fx.SetActive(wasActive); }
-                ReplayPerf.Born(LifeKind.Explosion);
+                if (go == null) return;
                 go.name = "NOReplay_Boom";
                 go.SetActive(false);
                 var datum = Plugin.Datum;
@@ -763,7 +764,7 @@ namespace NOReplay
                 if (!mushroom)
                 {
                     float hold = BoomAudio.HoldSeconds(go);
-                    UnityEngine.Object.Destroy(go, hold > 12f ? hold : 12f);
+                    Plugin.ReleaseEffectLater(go, hold > 12f ? hold : 12f);
                 }
                 Plugin.Log?.LogDebug("Boom yield kg=" + yieldKg.ToString("0.##") + " nuke=" + nuke);
                 return;
@@ -775,8 +776,7 @@ namespace NOReplay
         {
             if (_boomGo == null) return;
             NukeTime.Forget(_boomGo);
-            ReplayPerf.Died(LifeKind.Explosion);
-            UnityEngine.Object.Destroy(_boomGo);
+            Plugin.ReleaseEffect(_boomGo);
             _boomGo = null;
         }
 
@@ -827,10 +827,10 @@ namespace NOReplay
                     Plugin.Log.LogWarning("No explosion prefab found.");
             }
             if (_boomPrefab == null) return;
-            GameObject go;
-            try { go = UnityEngine.Object.Instantiate(_boomPrefab, pos, Quaternion.identity); }
+            GameObject? go = null;
+            try { go = Plugin.RentEffect(_boomPrefab, pos, Quaternion.identity, LifeKind.Explosion); }
             catch { return; }
-            ReplayPerf.Born(LifeKind.Explosion);
+            if (go == null) return;
             go.name = "NOReplay_Boom";
             foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true))
             {
@@ -843,8 +843,7 @@ namespace NOReplay
             for (int i = 0; i < cols.Length; i++)
                 if (cols[i] != null) cols[i].enabled = false;
             PlayParticles(go);
-            ReplayPerf.Died(LifeKind.Explosion);
-            UnityEngine.Object.Destroy(go, 4f);
+            Plugin.ReleaseEffectLater(go, 4f);
         }
 
         static GameObject? _wreckPrefab;
@@ -983,16 +982,20 @@ namespace NOReplay
             return false;
         }
 
+        bool _huskExpired;
+
         void HoldRemovalWreck(float now)
         {
             bool due = Track != null && BlastSchedule.RemovalDue(now, Track.RemovedAt);
             if (!due)
             {
+                _huskExpired = false;
                 ClearHusk();
                 if (Plugin.Clock != null)
                     DropScorches(now, ScorchReason());
                 return;
             }
+            if (_huskExpired) return;
             if (_huskOn) return;
             _huskOn = true;
             var pos = transform.position;
@@ -1025,9 +1028,80 @@ namespace NOReplay
         {
             _huskOn = false;
             if (_husk == null) return;
+            DropLoose(_husk);
             ReplayPerf.Died(LifeKind.Wreck);
             UnityEngine.Object.Destroy(_husk);
             _husk = null;
+        }
+
+        struct LooseWreck
+        {
+            public GameObject Go;
+            public ReplayGhost Owner;
+            public float Stamp;
+            public float HideAt;
+        }
+
+        static readonly List<LooseWreck> _looseWrecks = new List<LooseWreck>();
+
+        static void WatchWreck(ReplayGhost owner, GameObject go, float stamp)
+        {
+            if (go == null) return;
+            _looseWrecks.Add(new LooseWreck
+            {
+                Go = go,
+                Owner = owner,
+                Stamp = stamp,
+                HideAt = Time.unscaledTime + 12f
+            });
+        }
+
+        static void DropLoose(GameObject go)
+        {
+            for (int i = _looseWrecks.Count - 1; i >= 0; i--)
+                if (_looseWrecks[i].Go == go) _looseWrecks.RemoveAt(i);
+        }
+
+        internal static void TickLooseWrecks()
+        {
+            if (_looseWrecks.Count == 0 || Plugin.CurrentDoc == null) return;
+            float now = Time.unscaledTime;
+            float clock = Plugin.Clock != null ? Plugin.Clock.Time : 0f;
+            for (int i = _looseWrecks.Count - 1; i >= 0; i--)
+            {
+                var w = _looseWrecks[i];
+                bool rewind = clock + 0.05f < w.Stamp;
+                bool aged = now >= w.HideAt;
+                if (!rewind && !aged) continue;
+                _looseWrecks.RemoveAt(i);
+                w.Owner?.NoteWreckGone(w.Go, rewind);
+                if (w.Go == null) continue;
+                ReplayPerf.Died(LifeKind.Wreck);
+                UnityEngine.Object.Destroy(w.Go);
+            }
+        }
+
+        internal static void ClearLooseWrecks()
+        {
+            for (int i = 0; i < _looseWrecks.Count; i++)
+            {
+                var go = _looseWrecks[i].Go;
+                if (go != null) UnityEngine.Object.Destroy(go);
+            }
+            _looseWrecks.Clear();
+        }
+
+        internal void NoteWreckGone(GameObject go, bool rewind)
+        {
+            if (go == _husk) _husk = null;
+            if (go == _spawnedWreck) _spawnedWreck = null;
+            if (rewind)
+            {
+                _huskOn = false;
+                _huskExpired = false;
+            }
+            else
+                _huskExpired = true;
         }
 
         string _huskPrefabName = "";
@@ -1065,6 +1139,7 @@ namespace NOReplay
                 _huskPrefabName = wreckPrefab.name;
                 var wreckGo = UnityEngine.Object.Instantiate(wreckPrefab, pos, rot);
                 ReplayPerf.Born(LifeKind.Wreck);
+                WatchWreck(this, wreckGo, Plugin.Clock != null ? Plugin.Clock.Time : 0f);
                 wreckGo.name = "NOReplay_VehicleWreck";
                 wreckGo.transform.SetParent(null, true);
                 wreckGo.SetActive(true);
@@ -1153,13 +1228,12 @@ namespace NOReplay
             {
                 var go = UnityEngine.Object.Instantiate(_wreckPrefab, pos, rot);
                 ReplayPerf.Born(LifeKind.Wreck);
+                WatchWreck(this, go, Plugin.Clock != null ? Plugin.Clock.Time : 0f);
                 go.name = "NOReplay_Wreck";
                 foreach (var c in go.GetComponentsInChildren<Collider>(true))
                     if (c != null) c.enabled = false;
                 PlayParticles(go);
                 TakeScorches(go);
-                ReplayPerf.Died(LifeKind.Wreck);
-                UnityEngine.Object.Destroy(go, 10f);
             }
             catch { }
         }

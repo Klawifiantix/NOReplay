@@ -45,6 +45,9 @@ namespace NOReplay
         static int _gc0 = -1;
         static int _gc1;
         static int _gc2;
+        static int _spawnN;
+        static double _spawnMs;
+        static double _spawnMax;
 
         public static long Stamp()
         {
@@ -79,6 +82,17 @@ namespace NOReplay
                 _died[i] = 0;
             }
             _gc0 = -1;
+            _spawnN = 0;
+            _spawnMs = 0;
+            _spawnMax = 0;
+        }
+
+        public static void NoteSpawn(double ms)
+        {
+            if (!Plugin.PerfLog || ms < 0) return;
+            _spawnN++;
+            _spawnMs += ms;
+            if (ms > _spawnMax) _spawnMax = ms;
         }
 
         public static void Born(LifeKind kind)
@@ -204,6 +218,7 @@ namespace NOReplay
             sb.Append(frameMs.ToString("0", CultureInfo.InvariantCulture));
             sb.Append("ms");
             bool any = false;
+            double measured = 0;
             for (int i = 0; i < _used; i++)
             {
                 if (_names[i] == null) continue;
@@ -211,6 +226,7 @@ namespace NOReplay
                 if (delta <= 0) continue;
                 double ms = delta * 1000.0 / freq;
                 if (ms < 0.05) continue;
+                if (TopLevel(_names[i])) measured += ms;
                 if (!any) sb.Append(" buckets");
                 any = true;
                 sb.Append(' ');
@@ -219,7 +235,20 @@ namespace NOReplay
                 sb.Append(ms.ToString("0.0", CultureInfo.InvariantCulture));
             }
             if (!any) sb.Append(" buckets=none");
+            double gap = frameMs - measured;
+            if (gap < 0) gap = 0;
+            sb.Append(" unaccounted=");
+            sb.Append(gap.ToString("0.0", CultureInfo.InvariantCulture));
+            sb.Append(" ghosts=");
+            sb.Append(Plugin.ActiveGhostCount().ToString(CultureInfo.InvariantCulture));
             Plugin.Log?.LogInfo(sb.ToString());
+        }
+
+        static bool TopLevel(string name)
+        {
+            if (name.StartsWith("late-", StringComparison.Ordinal)) return false;
+            return name != "spawn" && name != "booms" && name != "trails"
+                && name != "shells" && name != "feed";
         }
 
         static void WriteLife()
@@ -253,6 +282,16 @@ namespace NOReplay
             sb.Append(" gc2=");
             sb.Append(d2.ToString(CultureInfo.InvariantCulture));
             Plugin.Log?.LogInfo(sb.ToString());
+            if (_spawnN > 0)
+            {
+                double avg = _spawnMs / _spawnN;
+                Plugin.Log?.LogInfo("Perf spawn n=" + _spawnN.ToString(CultureInfo.InvariantCulture)
+                    + " avg=" + avg.ToString("0.0", CultureInfo.InvariantCulture)
+                    + " max=" + _spawnMax.ToString("0.0", CultureInfo.InvariantCulture));
+                _spawnN = 0;
+                _spawnMs = 0;
+                _spawnMax = 0;
+            }
         }
 
         static void CopyBase()

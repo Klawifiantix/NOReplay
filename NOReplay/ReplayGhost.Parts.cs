@@ -25,7 +25,7 @@ namespace NOReplay
         float _structPrev = -1f;
         int _partMissLog;
 
-        const float DebrisLife = 14f;
+        const float DebrisSeconds = 14f;
         const float FxLife = 8f;
         const float PartFxLife = 30f;
         const float BreakFxRange = 5000f;
@@ -307,7 +307,7 @@ namespace NOReplay
 
         void SpawnDue(ReplayObject[] events, float now)
         {
-            SpawnCrossed(events, now - DebrisLife, now);
+            SpawnCrossed(events, now - DebrisSeconds, now);
         }
 
         void SpawnCrossed(ReplayObject[] events, float prev, float now)
@@ -1104,7 +1104,7 @@ namespace NOReplay
             rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 2.5f;
             var life = root.AddComponent<ReplayDebrisLife>();
             life.Born = when;
-            life.Life = DebrisLife;
+            life.Life = DebrisSeconds;
             _bits.Add(new FallingBit { Go = root, Time = when });
             return root;
         }
@@ -1120,14 +1120,14 @@ namespace NOReplay
                 homes[i] = root.transform.GetChild(i).localPosition;
             var life = root.AddComponent<ReplayDebrisLife>();
             life.Born = when;
-            life.Life = DebrisLife;
+            life.Life = DebrisSeconds;
             life.WaitForGround = true;
             int seed = (int)(localVel.x * 100f) ^ (int)(localVel.z * 100f) * 17;
             _bits.Add(new FallingBit
             {
                 Go = root,
                 Time = when,
-                Life = DebrisLife,
+                Life = DebrisSeconds,
                 Flight = true,
                 Origin = origin,
                 Rot0 = root.transform.rotation,
@@ -1167,7 +1167,7 @@ namespace NOReplay
         {
             float hit = DebrisFlight.ImpactTime(bit.Origin.y, bit.Throw.Vy, bit.GroundY);
             float rest = float.IsPositiveInfinity(hit) ? -1f : bit.Time + hit;
-            float life = bit.Life > 0f ? bit.Life : DebrisLife;
+            float life = bit.Life > 0f ? bit.Life : DebrisSeconds;
             return DebrisLife.Expired(Plugin.CurrentDoc != null, now, bit.Time, life, rest);
         }
 
@@ -1318,7 +1318,7 @@ namespace NOReplay
                 {
                     var life = hinge.gameObject.AddComponent<ReplayDebrisLife>();
                     life.Born = now;
-                    life.Life = DebrisLife;
+                    life.Life = DebrisSeconds;
                 }
             }
         }

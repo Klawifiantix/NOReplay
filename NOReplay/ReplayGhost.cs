@@ -869,21 +869,54 @@ namespace NOReplay
 
         static bool IsLoadoutProp(string n)
         {
+            if (string.IsNullOrEmpty(n)) return false;
             return n.IndexOf("ladder", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("stair", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("boarding", StringComparison.OrdinalIgnoreCase) >= 0
                 || n.IndexOf("gantry", StringComparison.OrdinalIgnoreCase) >= 0
-                || n.IndexOf("scaffold", StringComparison.OrdinalIgnoreCase) >= 0;
+                || n.IndexOf("scaffold", StringComparison.OrdinalIgnoreCase) >= 0
+                || n.IndexOf("airstair", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        Transform[] _ladderHide = Array.Empty<Transform>();
+        int _ladderRescan;
+
+        bool IsLoadoutTransform(Transform t)
+        {
+            if (IsLoadoutProp(t.name)) return true;
+            var filter = t.GetComponent<MeshFilter>();
+            if (filter != null && filter.sharedMesh != null && IsLoadoutProp(filter.sharedMesh.name))
+                return true;
+            var behs = t.GetComponents<MonoBehaviour>();
+            for (int i = 0; i < behs.Length; i++)
+            {
+                var beh = behs[i];
+                if (beh != null && IsLoadoutProp(beh.GetType().Name)) return true;
+            }
+            return false;
         }
 
         void HideLoadoutBits()
         {
             var trs = GetComponentsInChildren<Transform>(true);
+            var found = new System.Collections.Generic.List<Transform>();
             for (int i = 0; i < trs.Length; i++)
             {
                 var t = trs[i];
                 if (t == null || t == transform) continue;
-                if (IsLoadoutProp(t.name))
+                if (!IsLoadoutTransform(t)) continue;
+                found.Add(t);
+                t.gameObject.SetActive(false);
+            }
+            _ladderHide = found.ToArray();
+        }
+
+        void ReapplyLadders()
+        {
+            for (int i = 0; i < _ladderHide.Length; i++)
+            {
+                var t = _ladderHide[i];
+                if (t != null && t.gameObject.activeSelf)
                     t.gameObject.SetActive(false);
             }
         }
@@ -1419,6 +1452,16 @@ namespace NOReplay
                     ExitSleep();
             }
             if (_ship) SyncCasePattern(drive);
+            if (_air)
+            {
+                if (_ladderRescan < 3 && (Time.frameCount & 31) == 0)
+                {
+                    _ladderRescan++;
+                    HideLoadoutBits();
+                }
+                else
+                    ReapplyLadders();
+            }
             if (_asleep && !_ordnance)
             {
                 HoldAsleepBodies();
@@ -2364,6 +2407,8 @@ namespace NOReplay
             return (transform.position - cam.transform.position).sqrMagnitude > lim * lim;
         }
 
+        bool[] _sleepChildOn = Array.Empty<bool>();
+
         void EnterSleep()
         {
             _asleep = true;
@@ -2372,9 +2417,14 @@ namespace NOReplay
             SilenceSources();
             SetVisible(false);
             var tr = transform;
-            for (int i = 0; i < tr.childCount; i++)
+            int n = tr.childCount;
+            if (_sleepChildOn.Length < n)
+                _sleepChildOn = new bool[n];
+            for (int i = 0; i < n; i++)
             {
                 var ch = tr.GetChild(i);
+                bool on = ch != null && ch.gameObject.activeSelf;
+                _sleepChildOn[i] = on;
                 if (ch != null) ch.gameObject.SetActive(false);
             }
         }
@@ -2384,14 +2434,21 @@ namespace NOReplay
             _asleep = false;
             _rbHeld = false;
             var tr = transform;
-            for (int i = 0; i < tr.childCount; i++)
+            int n = tr.childCount;
+            for (int i = 0; i < n; i++)
             {
                 var ch = tr.GetChild(i);
-                if (ch != null) ch.gameObject.SetActive(true);
+                if (ch == null) continue;
+                // Only children that were on before the sleep come back.
+                // A boarding ladder that the prefab or HideLoadoutBits left off stays off.
+                bool was = i < _sleepChildOn.Length && _sleepChildOn[i];
+                if (was && !IsLoadoutProp(ch.name))
+                    ch.gameObject.SetActive(true);
             }
             SetVisible(true);
             ResumeGuns();
             ReapplyReplayHides();
+            HideLoadoutBits();
             if (!_air && !_ship && !_ordnance)
                 Plugin.KillLaserBeams(gameObject);
         }

@@ -331,7 +331,8 @@ namespace NOReplay
                         if (AirframeFx() && segTr != null)
                             DetachPose(segTr, when, out pos, out rot);
                         SpawnBreakEffects(unit, ev, pos, rot, when);
-                        SpawnMeshDebris(segTr, segRend, when, BreakVelocity(ev, pos), 8f);
+                        var made = SpawnMeshDebris(segTr, segRend, when, BreakVelocity(ev, pos), 8f);
+                        if (AirframeFx()) LogDebrisPiece(ev, made);
                     }
                     continue;
                 }
@@ -351,6 +352,7 @@ namespace NOReplay
                 GameObject? debris = null;
                 if (!IsFragment(ev))
                     debris = SpawnPartDebris(part, when, BreakVelocity(ev, p));
+                if (AirframeFx()) LogDebrisPiece(ev, debris);
                 SpawnPartEffects(part, p, q, when, debris, !IsFragment(ev));
             }
         }
@@ -1047,6 +1049,7 @@ namespace NOReplay
             if (_bits.Count >= DebrisCap) return null;
             var skip = DisintegrateIds(part);
             var root = new GameObject("NOReplay_Debris");
+            root.transform.SetParent(null, false);
             root.transform.SetPositionAndRotation(part.transform.position, part.transform.rotation);
             root.transform.localScale = SanitizedScale(part.transform, "part " + part.name);
             int copied = CopyMeshes(part.transform, root.transform, skip, 80);
@@ -1058,10 +1061,43 @@ namespace NOReplay
             return FinishDebris(root, when, vel, part.mass > 0.1f ? part.mass : 40f);
         }
 
-        void SpawnMeshDebris(Transform? seg, Renderer? rend, float when, Vector3 vel, float mass)
+        void LogDebrisPiece(ReplayObject ev, GameObject? made)
         {
-            if (_bits.Count >= DebrisCap || seg == null) return;
+            float y = float.NaN;
+            float ground = float.NaN;
+            float hit = float.NaN;
+            if (made != null)
+            {
+                for (int i = _bits.Count - 1; i >= 0; i--)
+                {
+                    if (_bits[i].Go != made) continue;
+                    y = _bits[i].Origin.y;
+                    ground = _bits[i].GroundY;
+                    hit = DebrisFlight.ImpactTime(y, _bits[i].Throw.Vy, ground);
+                    break;
+                }
+                if (float.IsNaN(y))
+                    y = ToLocal(made.transform.position).y;
+            }
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string hitText = float.IsNaN(hit) || float.IsPositiveInfinity(hit) ? "na" : hit.ToString("0.00", inv);
+            string groundText = float.IsNaN(ground) ? "na" : ground.ToString("0.0", inv);
+            string yText = float.IsNaN(y) ? "na" : y.ToString("0.0", inv);
+            string kind = string.IsNullOrEmpty(ev.PartKind) ? "-" : ev.PartKind;
+            string path = string.IsNullOrEmpty(ev.PartPath) ? "-" : ev.PartPath;
+            Plugin.Log?.LogInfo("Debris piece kind=" + kind
+                + " path=" + path
+                + " y=" + yText
+                + " ground=" + groundText
+                + " hit=" + hitText
+                + " mesh=" + (made != null ? "1" : "0"));
+        }
+
+        GameObject? SpawnMeshDebris(Transform? seg, Renderer? rend, float when, Vector3 vel, float mass)
+        {
+            if (_bits.Count >= DebrisCap || seg == null) return null;
             var root = new GameObject("NOReplay_Debris");
+            root.transform.SetParent(null, false);
             root.transform.SetPositionAndRotation(seg.position, seg.rotation);
             root.transform.localScale = SanitizedScale(seg, "segment " + seg.name);
             int copied = CopyMeshes(seg, root.transform, null, 8);
@@ -1072,9 +1108,9 @@ namespace NOReplay
             if (copied == 0)
             {
                 UnityEngine.Object.Destroy(root);
-                return;
+                return null;
             }
-            FinishDebris(root, when, vel, mass);
+            return FinishDebris(root, when, vel, mass);
         }
 
         GameObject FinishDebris(GameObject root, float when, Vector3 vel, float mass)

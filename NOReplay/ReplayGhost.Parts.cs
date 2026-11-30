@@ -436,12 +436,7 @@ namespace NOReplay
             if (PrefabRidesPart(prefab) || prefab.GetComponentInChildren<DamageParticles>(true) != null)
             {
                 if (debris != null)
-                {
                     SpawnFallFx(prefab, pos, rot, when, debris);
-                    var stump = StumpAnchor(part);
-                    if (stump != null)
-                        SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
-                }
                 else
                     SpawnHeldFx(prefab, pos, rot, when, part.transform, PartFxLife);
                 return;
@@ -481,12 +476,7 @@ namespace NOReplay
         {
             if (prefab == null || !seen.Add(prefab.GetInstanceID())) return;
             if (debris != null)
-            {
                 SpawnFallFx(prefab, pos, rot, when, debris);
-                var stump = StumpAnchor(part);
-                if (stump != null)
-                    SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
-            }
             else
                 SpawnHeldFx(prefab, pos, rot, when, part.transform, PartFxLife);
         }
@@ -520,20 +510,15 @@ namespace NOReplay
         void PlaceEngineFx(GameObject? prefab, Transform? anchor, UnitPart part, Vector3 pos, Quaternion rot, float when, GameObject? debris, HashSet<int> seen)
         {
             if (prefab == null || !seen.Add(prefab.GetInstanceID())) return;
-            bool fell = anchor != null && (anchor == part.transform || anchor.IsChildOf(part.transform));
             Vector3 at = anchor != null ? anchor.position : pos;
             Quaternion facing = anchor != null ? anchor.rotation : rot;
-            if (fell && debris != null)
+            if (debris != null)
             {
                 SpawnFallFx(prefab, at, facing, when, debris);
-                var stump = StumpAnchor(part);
-                if (stump != null && stump != anchor)
-                    SpawnHeldFx(prefab, pos, rot, when, stump, PartFxLife);
+                return;
             }
-            else if (anchor != null)
+            if (anchor != null)
                 SpawnHeldFx(prefab, at, facing, when, anchor, PartFxLife);
-            else if (debris != null)
-                SpawnFallFx(prefab, pos, rot, when, debris);
             else
                 SpawnFx(prefab, pos, rot, when);
         }

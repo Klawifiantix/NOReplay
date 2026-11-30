@@ -335,8 +335,9 @@ namespace NOReplay
                         Quaternion rot = segTr != null ? segTr.rotation : transform.rotation;
                         if (AirframeFx() && segTr != null)
                             DetachPose(segTr, when, out pos, out rot);
-                        SpawnBreakEffects(unit, ev, pos, rot, when);
                         var made = SpawnMeshDebris(segTr, segRend, when, BreakVelocity(ev, pos), 8f);
+                        if (made == null)
+                            SpawnBreakEffects(unit, ev, pos, rot, when);
                         if (AirframeFx()) LogDebrisPiece(ev, made);
                     }
                     continue;
@@ -355,7 +356,7 @@ namespace NOReplay
                     continue;
                 }
                 GameObject? debris = null;
-                if (!IsFragment(ev))
+                if (AirframeFx() || !IsFragment(ev))
                     debris = SpawnPartDebris(part, when, BreakVelocity(ev, p));
                 if (AirframeFx()) LogDebrisPiece(ev, debris);
                 SpawnPartEffects(part, p, q, when, debris, !IsFragment(ev));

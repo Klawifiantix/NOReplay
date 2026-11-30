@@ -175,6 +175,17 @@ namespace NOReplay
         static readonly List<ReplayGhost> _ghostComps = new List<ReplayGhost>();
         internal static List<ReplayGhost> GhostComps => _ghostComps;
 
+        internal static int ActiveGhostCount()
+        {
+            int n = 0;
+            for (int i = 0; i < _ghostComps.Count; i++)
+            {
+                var g = _ghostComps[i];
+                if (g != null && g.gameObject.activeSelf) n++;
+            }
+            return n;
+        }
+
         static void AddGhost(GameObject go)
         {
             _ghosts.Add(go);
@@ -308,6 +319,7 @@ namespace NOReplay
                 _ghostComps[i]?.ReleaseScorches("end");
             ReplayGhost.ReleaseOwnedScorches("end");
             FeedPlayback.Reset();
+            ClearSpentOrdnance();
             ReplayPerf.ResetLife();
             _staticHandlerStarted = false;
             ResetMissionCatchup();
@@ -497,6 +509,8 @@ namespace NOReplay
         int _lockSerial = -1;
 
         static readonly List<ReplayGhost> _ordRespawn = new List<ReplayGhost>();
+        static readonly List<ReplayGhost> _ordRetire = new List<ReplayGhost>();
+        static readonly List<ReplayObject> _spentOrd = new List<ReplayObject>();
 
         internal static void QueueOrdnanceRespawn(ReplayGhost rg)
         {
@@ -507,7 +521,7 @@ namespace NOReplay
         static void FlushOrdnanceRespawn()
         {
             if (_ordRespawn.Count == 0) return;
-            int budget = SpawnRush ? 16 : 2;
+            int budget = 1;
             for (int i = 0; i < _ordRespawn.Count && budget > 0;)
             {
                 var rg = _ordRespawn[i];
@@ -526,6 +540,40 @@ namespace NOReplay
             }
         }
 
+        internal static void QueueOrdnanceRetire(ReplayGhost rg)
+        {
+            if (rg != null && !_ordRetire.Contains(rg))
+                _ordRetire.Add(rg);
+        }
+
+        static void FlushRetiredOrdnance()
+        {
+            if (_ordRetire.Count == 0) return;
+            var rg = _ordRetire[0];
+            _ordRetire.RemoveAt(0);
+            if (rg == null) return;
+            if (rg.IsTrackAlive()) return;
+            var track = rg.Track;
+            var go = rg.gameObject;
+            if (go != null)
+            {
+                _ghosts.Remove(go);
+                _ghostComps.Remove(rg);
+            }
+            if (track != null && !_spentOrd.Contains(track))
+                _spentOrd.Add(track);
+            if (go != null)
+                UnityEngine.Object.Destroy(go);
+        }
+
+        internal static void ClearSpentOrdnance()
+        {
+            _ordRetire.Clear();
+            _spentOrd.Clear();
+            ReplayGhost.ClearLooseWrecks();
+            ClearPooledHolds();
+        }
+
         void ApplyOrdnanceSeeks()
         {
             if (Clock.SeekSerial != _ordSeekSerial)
@@ -540,6 +588,9 @@ namespace NOReplay
                 }
             }
             FlushOrdnanceRespawn();
+            FlushRetiredOrdnance();
+            ReplayGhost.TickLooseWrecks();
+            TickPooledEffects();
         }
 
         void TickMissileBooms()
@@ -641,6 +692,8 @@ namespace NOReplay
                     rg.ForceWreck();
                     rg.NoteOrdnanceAsleep();
                     ReleaseCameraIfOn(go);
+                    if (rg.IsOrdnancePublic && !rg.IsFlare)
+                        QueueOrdnanceRetire(rg);
                 }
                 go.SetActive(on);
                 if (!on) SetMapIcon(go, false);

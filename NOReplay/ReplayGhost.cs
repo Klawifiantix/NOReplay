@@ -144,6 +144,7 @@ namespace NOReplay
         bool _ship;
         bool _ordnance;
         internal bool IsOrdnancePublic => _ordnance;
+        internal bool IsFlare => IsFlareTrack();
         bool _neutral;
         bool _haveThr;
         float _thr;
@@ -1214,6 +1215,7 @@ namespace NOReplay
 
         void LateUpdateMotion()
         {
+            NoteSeekWake();
             long mark = ReplayPerf.Stamp();
             ApplyLock();
             ReplayPerf.Add("late-lock", ReplayPerf.Stamp() - mark);
@@ -1352,8 +1354,6 @@ namespace NOReplay
             else if (!_visible) SetGhostVisible(true);
             if (_ship && ShipIsDead(Plugin.Clock.Time))
                 Plugin.SetMapIcon(gameObject, false);
-            if (_asleep && (_air || _ship))
-                ExitSleep();
             ReplayPerf.Add("late-show", ReplayPerf.Stamp() - mark);
             mark = ReplayPerf.Stamp();
             if (!Track.TrySample(Plugin.Clock.Time, out var s))
@@ -1409,7 +1409,7 @@ namespace NOReplay
                 QuietLasers();
                 QuietChutes();
             }
-            if (!_air && !_ship && !_ordnance)
+            if (!_ordnance)
             {
                 if (IsFar())
                 {
@@ -1419,7 +1419,7 @@ namespace NOReplay
                     ExitSleep();
             }
             if (_ship) SyncCasePattern(drive);
-            if (_asleep && !_air && !_ship && !_ordnance)
+            if (_asleep && !_ordnance)
             {
                 HoldAsleepBodies();
                 _prevX = gx;
@@ -2343,11 +2343,24 @@ namespace NOReplay
             }
         }
 
+        int _seenSeek = -1;
+
+        void NoteSeekWake()
+        {
+            var clock = Plugin.Clock;
+            if (clock == null) return;
+            int serial = clock.SeekSerial;
+            if (serial == _seenSeek) return;
+            _seenSeek = serial;
+            if (_asleep) ExitSleep();
+        }
+
         bool IsFar()
         {
             var cam = Plugin.MainCamera();
             if (cam == null) return false;
-            float lim = (_air || _ordnance) ? AirVis : GroundVis;
+            if (gameObject == Plugin._ghost) return false;
+            float lim = _ordnance ? AirVis : GroundVis;
             return (transform.position - cam.transform.position).sqrMagnitude > lim * lim;
         }
 

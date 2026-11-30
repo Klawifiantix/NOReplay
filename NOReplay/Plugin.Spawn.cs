@@ -67,6 +67,87 @@ namespace NOReplay
             q.Enqueue(go);
         }
 
+        struct HeldEffect
+        {
+            public GameObject Go;
+            public float Until;
+            public int Token;
+        }
+
+        static readonly List<HeldEffect> _heldEffects = new List<HeldEffect>();
+        static readonly Dictionary<int, int> _effectToken = new Dictionary<int, int>();
+        static int _nextEffectToken = 1;
+
+        internal static GameObject? RentEffect(GameObject? prefab, Vector3 pos, Quaternion rot, LifeKind kind)
+        {
+            if (prefab == null) return null;
+            int id = prefab.GetInstanceID();
+            if (!_pool.ContainsKey(id))
+                _pool[id] = new Queue<GameObject>();
+            var go = TakePooled(prefab, pos, rot);
+            bool created = false;
+            if (go == null)
+            {
+                go = UnityEngine.Object.Instantiate(prefab, pos, rot);
+                _poolOwner[go.GetInstanceID()] = id;
+                created = true;
+            }
+            _effectToken[go.GetInstanceID()] = _nextEffectToken++;
+            if (created) ReplayPerf.Born(kind);
+            return go;
+        }
+
+        internal static void ReleaseEffect(GameObject? go)
+        {
+            if (go == null || !go.activeSelf) return;
+            _effectToken.Remove(go.GetInstanceID());
+            ReturnOrdnance(go);
+        }
+
+        internal static void ReleaseEffectLater(GameObject? go, float seconds)
+        {
+            if (go == null) return;
+            int token = 0;
+            _effectToken.TryGetValue(go.GetInstanceID(), out token);
+            _heldEffects.Add(new HeldEffect
+            {
+                Go = go,
+                Until = Time.unscaledTime + (seconds > 0.1f ? seconds : 0.1f),
+                Token = token
+            });
+        }
+
+        static void TickPooledEffects()
+        {
+            if (_heldEffects.Count == 0) return;
+            float now = Time.unscaledTime;
+            float clock = Clock != null ? Clock.Time : 0f;
+            bool rewind = _heldClock >= 0f && clock + 0.2f < _heldClock;
+            _heldClock = clock;
+            for (int i = _heldEffects.Count - 1; i >= 0; i--)
+            {
+                var held = _heldEffects[i];
+                if (!rewind && now < held.Until) continue;
+                _heldEffects.RemoveAt(i);
+                var go = held.Go;
+                if (go == null || !go.activeSelf) continue;
+                int live;
+                if (!_effectToken.TryGetValue(go.GetInstanceID(), out live) || live != held.Token)
+                    continue;
+                ReleaseEffect(go);
+            }
+        }
+
+        static float _heldClock = -1f;
+
+        internal static void ClearPooledHolds()
+        {
+            for (int i = 0; i < _heldEffects.Count; i++)
+                ReleaseEffect(_heldEffects[i].Go);
+            _heldEffects.Clear();
+            _heldClock = -1f;
+        }
+
 
         static readonly HashSet<int> _warmSeen = new HashSet<int>();
         static readonly List<ReplayGhost> _deferKit = new List<ReplayGhost>();
@@ -482,10 +563,28 @@ namespace NOReplay
             Log.LogInfo("Airframes queued: " + n);
         }
 
+        static void RestoreSpentOrdnance()
+        {
+            if (_spentOrd.Count == 0) return;
+            float t = Clock.Time;
+            for (int i = _spentOrd.Count - 1; i >= 0; i--)
+            {
+                var obj = _spentOrd[i];
+                if (obj == null) { _spentOrd.RemoveAt(i); continue; }
+                if (AlreadyGone(obj, t)) continue;
+                if (t + 0.05f < TrackBorn(obj)) continue;
+                if (AlreadySpawned(obj)) { _spentOrd.RemoveAt(i); continue; }
+                _spentOrd.RemoveAt(i);
+                if (!_pendingAir.Contains(obj))
+                    _pendingAir.Add(obj);
+            }
+        }
+
         static void TickGhostSpawns()
         {
             QueueOwnAircraft();
             TickFlareEvents();
+            RestoreSpentOrdnance();
             if (_pendingAir.Count == 0) { SpawnRush = false; return; }
             if (FindLocalNetworkPlayer() == null)
             {
@@ -497,16 +596,16 @@ namespace NOReplay
             float t = Clock.Time;
             MaybeLogMapIcons();
             int dueNow = DuePending(t);
-            bool backlog = dueNow > 0;
             // A long queue defers livery, loadout and launch-fx cleanup.
-            // A short queue still uses the time budget, then keeps the normal setup.
             SpawnRush = _openingGate || _seekHold || dueNow > 4;
-            int budget = backlog ? 16 : 2;
-            long rushStart = backlog ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-            long rushSlice = backlog ? (long)(System.Diagnostics.Stopwatch.Frequency * 0.008) : 0;
-            for (int i = 0; i < _pendingAir.Count && budget > 0;)
+            // One new ghost, or 2 ms, whichever comes first. Awake and OnEnable
+            // run inside Instantiate, so the timer includes that first-frame work.
+            int made = 0;
+            long rushStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            long rushSlice = (long)(System.Diagnostics.Stopwatch.Frequency * 0.002);
+            for (int i = 0; i < _pendingAir.Count && made < 1;)
             {
-                if (backlog && budget < 16 && System.Diagnostics.Stopwatch.GetTimestamp() - rushStart >= rushSlice)
+                if (i > 0 && System.Diagnostics.Stopwatch.GetTimestamp() - rushStart >= rushSlice)
                     break;
                 var obj = _pendingAir[i];
                 if (obj.Samples.Count == 0) { _pendingAir.RemoveAt(i); continue; }
@@ -559,7 +658,9 @@ namespace NOReplay
                     }
                 }
                 _pendingAir.RemoveAt(i);
-                budget--;
+                made++;
+                if (System.Diagnostics.Stopwatch.GetTimestamp() - rushStart >= rushSlice)
+                    break;
             }
         }
 

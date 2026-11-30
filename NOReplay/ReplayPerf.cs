@@ -204,6 +204,7 @@ namespace NOReplay
             sb.Append(frameMs.ToString("0", CultureInfo.InvariantCulture));
             sb.Append("ms");
             bool any = false;
+            double measured = 0;
             for (int i = 0; i < _used; i++)
             {
                 if (_names[i] == null) continue;
@@ -211,6 +212,7 @@ namespace NOReplay
                 if (delta <= 0) continue;
                 double ms = delta * 1000.0 / freq;
                 if (ms < 0.05) continue;
+                if (TopLevel(_names[i])) measured += ms;
                 if (!any) sb.Append(" buckets");
                 any = true;
                 sb.Append(' ');
@@ -219,7 +221,20 @@ namespace NOReplay
                 sb.Append(ms.ToString("0.0", CultureInfo.InvariantCulture));
             }
             if (!any) sb.Append(" buckets=none");
+            double gap = frameMs - measured;
+            if (gap < 0) gap = 0;
+            sb.Append(" unaccounted=");
+            sb.Append(gap.ToString("0.0", CultureInfo.InvariantCulture));
+            sb.Append(" ghosts=");
+            sb.Append(Plugin.ActiveGhostCount().ToString(CultureInfo.InvariantCulture));
             Plugin.Log?.LogInfo(sb.ToString());
+        }
+
+        static bool TopLevel(string name)
+        {
+            if (name.StartsWith("late-", StringComparison.Ordinal)) return false;
+            return name != "spawn" && name != "booms" && name != "trails"
+                && name != "shells" && name != "feed";
         }
 
         static void WriteLife()

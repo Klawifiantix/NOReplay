@@ -395,7 +395,16 @@ namespace NOReplay
                         _ghostComps[i]?.ApplyLock();
                 }
                 long section = ReplayPerf.Stamp();
-                TickGhostSpawns();
+                // Time is frozen and the queue has nothing to show. A seek
+                // changes the serial above, so that frame still spawns and redraws.
+                bool freezeIdle = Clock.Paused
+                    && Clock.SeekSerial == jumpSerial
+                    && !_openingGate
+                    && !_holdClock
+                    && !_seekHold
+                    && DuePending(Clock.Time) == 0;
+                if (!freezeIdle)
+                    TickGhostSpawns();
                 KeepReplayCamera();
                 TickGhostSleep();
                 ApplyOrdnanceSeeks();
@@ -418,12 +427,15 @@ namespace NOReplay
                 TickReplaySelection();
                 ReplayPerf.Add("booms", ReplayPerf.Stamp() - section);
                 section = ReplayPerf.Stamp();
-                TickTrails();
+                if (!freezeIdle)
+                    TickTrails();
                 ReplayPerf.Add("trails", ReplayPerf.Stamp() - section);
-                WarmOrdnance();
+                if (!freezeIdle)
+                    WarmOrdnance();
                 FlushDeferredKit();
                 section = ReplayPerf.Stamp();
-                ShellReplay.Tick(CurrentDoc, Clock.Time);
+                if (!freezeIdle)
+                    ShellReplay.Tick(CurrentDoc, Clock.Time);
                 ReplayRounds.Tick(Clock.Time, Clock.Paused);
                 ReplayPerf.Add("shells", ReplayPerf.Stamp() - section);
                 section = ReplayPerf.Stamp();

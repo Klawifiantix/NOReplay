@@ -541,6 +541,9 @@ namespace NOReplay
 
         void UpdateMotion()
         {
+            // A paused clock with no seek has nothing new to write. The frame
+            // pause or seek begins still runs, so rotors and audio can stop.
+            if (PauseSettled()) return;
             // Runs at DefaultExecutionOrder(-200), after FixedUpdate() and before SlowUpdateRunner / Downwash / DownwashEffect Update().
             if (_air && !_neutral)
             {
@@ -1261,6 +1264,93 @@ namespace NOReplay
 
         void LateUpdateMotion()
         {
+            if (PauseSettled())
+            {
+                if (PauseCameraMoved()) RefreshPauseSleep();
+                HoldLadders();
+                return;
+            }
+            LateUpdateMotionRun();
+            NotePauseHeld();
+        }
+
+        int _pauseSerial = int.MinValue;
+        bool _pauseReady;
+        static Vector3 _pauseCam;
+        static int _pauseCamFrame = -1;
+        static bool _pauseCamMoved;
+
+        bool PauseSettled()
+        {
+            var clock = Plugin.Clock;
+            if (clock == null || Plugin.CurrentDoc == null || !clock.Paused)
+            {
+                _pauseReady = false;
+                return false;
+            }
+            if (clock.SeekSerial != _pauseSerial)
+            {
+                _pauseSerial = clock.SeekSerial;
+                _pauseReady = false;
+                return false;
+            }
+            return _pauseReady;
+        }
+
+        void NotePauseHeld()
+        {
+            var clock = Plugin.Clock;
+            if (clock != null && clock.Paused && Plugin.CurrentDoc != null)
+            {
+                _pauseSerial = clock.SeekSerial;
+                _pauseReady = true;
+            }
+            else
+                _pauseReady = false;
+        }
+
+        static bool PauseCameraMoved()
+        {
+            int frame = Time.frameCount;
+            if (_pauseCamFrame == frame) return _pauseCamMoved;
+            _pauseCamFrame = frame;
+            var cam = Plugin.MainCamera();
+            if (cam == null)
+            {
+                _pauseCamMoved = false;
+                return false;
+            }
+            Vector3 p = cam.transform.position;
+            _pauseCamMoved = (p - _pauseCam).sqrMagnitude > 0.01f;
+            _pauseCam = p;
+            return _pauseCamMoved;
+        }
+
+        void RefreshPauseSleep()
+        {
+            if (_ordnance || Track == null) return;
+            if (IsFar())
+            {
+                if (!_asleep) EnterSleep();
+            }
+            else if (_asleep)
+                ExitSleep();
+        }
+
+        void HoldLadders()
+        {
+            if (!_air) return;
+            if (_ladderRescan < 3 && (Time.frameCount & 31) == 0)
+            {
+                _ladderRescan++;
+                HideLoadoutBits();
+            }
+            else
+                ReapplyLadders();
+        }
+
+        void LateUpdateMotionRun()
+        {
             NoteSeekWake();
             long mark = ReplayPerf.Stamp();
             ApplyLock();
@@ -1465,16 +1555,7 @@ namespace NOReplay
                     ExitSleep();
             }
             if (_ship) SyncCasePattern(drive);
-            if (_air)
-            {
-                if (_ladderRescan < 3 && (Time.frameCount & 31) == 0)
-                {
-                    _ladderRescan++;
-                    HideLoadoutBits();
-                }
-                else
-                    ReapplyLadders();
-            }
+            HoldLadders();
             if (_asleep && !_ordnance)
             {
                 HoldAsleepBodies();
